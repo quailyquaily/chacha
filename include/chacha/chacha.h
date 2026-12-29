@@ -121,7 +121,7 @@ typedef struct {
     chacha_emulation emulation;
 } chacha_request;
 
-// Config strings are copied. M1 is synchronous and single-threaded.
+// Config strings are copied. Calls are synchronous. Independent clients can run concurrently.
 // Both constructors return NULL on failure. Error storage is optional.
 chacha_client *chacha_client_new(const chacha_config *config, chacha_error *error);
 void chacha_client_free(chacha_client *client);

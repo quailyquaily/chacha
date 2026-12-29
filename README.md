@@ -8,7 +8,11 @@
 
 [M3 协议支持表与配置](docs/m3.md) · [M2 工具、推理与计费](docs/m2.md) · [M1 使用与验证](docs/m1.md) · [C 公共接口](include/chacha/chacha.h) · [示例](cmd/stream.c)
 
-目前支持 Linux x86-64 上的 OpenAI 兼容 Chat Completions、OpenAI Responses、Azure OpenAI、Anthropic Messages、Gemini、Cloudflare Workers AI 和 Bedrock Claude。SDK 功能包含多选择、流式文本、函数工具、推理回放和费用估算。运行 `make` 生成静态程序，`make sdk` 生成包含依赖的静态库。以下验证只访问本地服务，无需 API 密钥。
+目前支持 Linux x86-64 上的 OpenAI 兼容 Chat Completions、OpenAI Responses、Azure OpenAI、Anthropic Messages、Gemini、Cloudflare Workers AI 和 Bedrock Claude。SDK 功能包含多选择、流式文本、函数工具、推理回放和费用估算。运行 `make` 生成静态程序，`make sdk` 生成包含依赖的静态库。
+
+独立客户端可以在不同线程同步调用。mbedTLS 的 PSA 状态由进程共享，默认构建已启用 pthread 保护。用 GCC 链接 SDK 时加 `-pthread`。外部项目可用 `make sdk OUT=绝对输出目录` 将依赖和静态库写入自己的构建目录。
+
+以下验证只访问本地服务，无需 API 密钥。
 
 ```sh
 make

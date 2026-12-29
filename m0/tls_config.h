@@ -1,4 +1,7 @@
 #pragma once
+// Concurrent clients share PSA state even with separate TLS connections.
+#define MBEDTLS_THREADING_C
+#define MBEDTLS_THREADING_PTHREAD
 #define MBEDTLS_HAVE_TIME
 #define MBEDTLS_HAVE_TIME_DATE
 #define MBEDTLS_NO_PLATFORM_ENTROPY

@@ -2,6 +2,10 @@ CC = ftlc
 OUT = build/$(CC)
 TLS = vendor/mbedtls
 FLAGS = -std=gnu23 -O3 -Im0 -I$(TLS)/include -I$(TLS)/library -DMBEDTLS_CONFIG_FILE='"tls_config.h"'
+ifneq ($(CC),ftlc)
+FLAGS += -pthread
+endif
+FLAGS += $(EXTRA)
 SOURCES = $(wildcard $(TLS)/library/*.c)
 HEADERS = m0/tls_config.h $(wildcard $(TLS)/include/*/*.h $(TLS)/library/*.h)
 .DEFAULT_GOAL := stream
@@ -12,7 +16,7 @@ $(OUT):
 full: | $(OUT)
 	@$(CC) $(FLAGS) m0/probe.c $(SOURCES) vendor/yyjson/yyjson.c -o $(OUT)/full
 $(OUT)/libtls.a: $(SOURCES) $(HEADERS) Makefile | $(OUT)
-	@cd $(OUT) && $(CC) $(subst -I,-I../../,$(FLAGS)) -c $(addprefix ../../,$(SOURCES))
+	@cd $(OUT) && $(CC) $(subst -I,-I$(CURDIR)/,$(FLAGS)) -c $(addprefix $(CURDIR)/,$(SOURCES))
 	ar rcs $@ $(OUT)/*.o
 $(OUT)/probe: m0/probe.c $(OUT)/libtls.a m0/dns.h
 	$(CC) $(FLAGS) $(filter-out %.h,$^) -o $@
@@ -29,10 +33,10 @@ $(OUT)/stream: $(SDK) $(SDKHEAD) $(SOURCES) $(HEADERS) cmd/stream.c cmd/config.c
 	@$(CC) $(SDKFLAGS) $(SDK) $(SOURCES) cmd/stream.c cmd/config.c -o $@
 $(OUT)/libchacha.a: $(SDK) $(SDKHEAD) $(OUT)/libtls.a
 	mkdir -p $(OUT)/sdk
-	@cd $(OUT)/sdk && $(CC) $(subst -I,-I../../../,$(SDKFLAGS)) -c $(addprefix ../../../,$(SDK))
+	@cd $(OUT)/sdk && $(CC) $(subst -I,-I$(CURDIR)/,$(SDKFLAGS)) -c $(addprefix $(CURDIR)/,$(SDK))
 	ar rcs $@ $(OUT)/sdk/*.o $(OUT)/*.o
 $(OUT)/example: cmd/stream.c cmd/config.c cmd/config.h $(OUT)/libchacha.a
-	$(CC) -std=gnu23 -Iinclude $(filter-out %.h,$^) -o $@
+	$(CC) $(FLAGS) -Iinclude $(filter-out %.h,$^) -o $@
 $(OUT)/offline $(OUT)/advanced $(OUT)/protocols $(OUT)/native $(OUT)/services $(OUT)/mapping $(OUT)/prices $(OUT)/https_bench $(OUT)/bench: $(OUT)/%: tests/%.c $(OUT)/libchacha.a
 	$(CC) $(SDKFLAGS) $^ -o $@
 test: $(OUT)/offline $(OUT)/advanced $(OUT)/protocols $(OUT)/native $(OUT)/services $(OUT)/example
