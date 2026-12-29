@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <limits.h>
 #include <ctype.h>
 
@@ -184,24 +185,40 @@ int model_config(const char *path,int (*run)(const stream_case *,size_t)) {
             stream_case *t=models+n++;
             *t=group;
             t->model=model;
-            const char *routes[]={"openai","openai_resp","anthropic","gemini","deepseek","deepseek_cn","xai","groq","meta","sakana","ark",NULL};
-            if (!t->provider) {
-                for (int i=0;routes[i];i++) if (!strcmp(t->name,routes[i])) t->provider=t->name;
+            const char *routes[]={"openai","openai_resp","anthropic","gemini","deepseek","deepseek_cn",
+                                  "xai","groq","meta","sakana","ark","doubao","minimax",NULL};
+            bool gateway=true;
+            for (int i=0;routes[i];i++) if (!strcasecmp(t->name,routes[i])) {
+                gateway=false;
+                if (!t->provider) t->provider=routes[i];
             }
-            bool gateway=!t->provider;
-            if (gateway) t->provider="openai";
-            const char *prefix=gateway ? t->name:!strcmp(t->provider,"openai_resp") ? "openai":t->provider;
+            if (!t->provider) t->provider="openai";
+            const char *prefix=gateway ? t->name:t->provider;
+            if (!strcmp(prefix,"openai_resp")) prefix="openai";
+            if (!strcmp(prefix,"doubao")) prefix="ark";
+            t->key_ref=NULL;
             if (strlen(prefix)>100) goto done;
             char ref[128];
             snprintf(ref,sizeof(ref),"%s_API_KEY",prefix);
-            for (char *q=ref;*q;q++) *q=*q=='-' ? '_':toupper((unsigned char)*q);
-            if (!t->key_ref && !strcmp(t->provider,"anthropic") && getenv("CLAUDE_API_KEY")) t->key_ref="CLAUDE_API_KEY";
-            t->key_ref=strdup(group.key_ref ?: t->key_ref ?: ref);
+            for (char *q=ref;*q;q++) *q=isalnum((unsigned char)*q) ? toupper((unsigned char)*q):'_';
+            const char *key_env=group.key_ref ?: ref;
+            if (!group.key_ref && !gateway && !strcmp(prefix,"anthropic")) {
+                t->key_options="CLAUDE_API_KEY / ANTHROPIC_API_KEY";
+                const char *claude=getenv("CLAUDE_API_KEY");
+                if (claude && *claude) key_env="CLAUDE_API_KEY";
+            }
+            t->key_ref=strdup(key_env);
             if (!t->key_ref) goto done;
             strcpy(ref+strlen(ref)-3,"BASE");
-            if (!t->base || !*t->base) t->base=getenv(base_env ?: ref);
-            if (t->base && !*t->base) t->base=NULL;
-            t->requires_base=gateway;
+            if (!t->base || !*t->base) {
+                if (base_env || gateway || (strcmp(prefix,"deepseek") && strcmp(prefix,"deepseek_cn") &&
+                        strcmp(prefix,"xai") && strcmp(prefix,"groq"))) t->base=getenv(base_env ?: ref);
+                if (t->base && !*t->base) t->base=NULL;
+                if (!t->base && (gateway || base_env)) {
+                    t->base_ref=strdup(base_env ?: ref);
+                    if (!t->base_ref) goto done;
+                }
+            }
             continue;
         }
         char *colon=strchr(key,':');
@@ -211,7 +228,8 @@ int model_config(const char *path,int (*run)(const stream_case *,size_t)) {
         if (!v) goto done;
         if (list && (!n || models[n-1].name!=group.name)) goto done;
         stream_case *target=!providers ? &defaults:list ? models+n-1:&group;
-        if (!strcmp(key,"api_key_env") && !list) group.key_ref=v;
+        if (list && !strcmp(key,"name") && strlen(v)<=512) target->label=v;
+        else if (!strcmp(key,"api_key_env") && !list) group.key_ref=v;
         else if (!strcmp(key,"api_base_env") && !list) base_env=v;
         else if (!strcmp(key,"json_mode")) {
             if (strcmp(v,"auto") && strcmp(v,"prompt") && strcmp(v,"native")) goto done;
@@ -227,7 +245,10 @@ int model_config(const char *path,int (*run)(const stream_case *,size_t)) {
     }
     if (n) rc=run(models,n);
 done:
-    for (size_t i=0;i<n;i++) free((void *)models[i].key_ref);
+    for (size_t i=0;i<n;i++) {
+        free((void *)models[i].key_ref);
+        free((void *)models[i].base_ref);
+    }
     free(models);
     free(buf);
     return rc;

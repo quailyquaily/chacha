@@ -4,7 +4,7 @@
 typedef struct {
     const char *name, *provider, *base, *key_ref, *model, *prompt, *effort, *account_ref;
     const char *json_mode, *cache_breakpoint, *inference_provider;
-    bool requires_base;
+    const char *base_ref, *key_options, *label;
     int attempts;
     double temperature;
     int max_tokens, timeout, budget;

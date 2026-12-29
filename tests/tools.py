@@ -94,7 +94,12 @@ with tempfile.TemporaryDirectory() as tmp:
       - gpt-4o
 """)
     out=run("modelcheck","--config","models.yaml","--parallel","2","--json","report.json")
-    assert out.count("PASS")==10 and len(json.loads(Path("report.json").read_text()))==10,out
+    report=json.loads(Path("report.json").read_text())
+    assert len(report)==2 and all(len(m["cases"])==5 for m in report)
+    assert "Result: 10 passed, 0 failed, 0 skipped" in out and out.count("PASS 20.0%")==2,out
+    assert "\033[" not in out and "report written to report.json" in out
+    listing=run("modelcheck","--config","models.yaml","--list","--color","always")
+    assert "\033[1mPRICE\033[0m" in listing and "\033[32mOPENAI_API_KEY\033[0m" in listing
     Path("speed.yaml").write_text(f"""attempts: 2
 echo_text: expected
 temperature: 0
