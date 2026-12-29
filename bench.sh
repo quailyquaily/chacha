@@ -24,6 +24,14 @@ with (tmp/"chat.sse").open("w") as f:
     print("data: [DONE]\n", file=f)
 (tmp/"chat.sse.txt").write_text("".join(parts))
 PY
+if [ "${1:-}" = https ]; then
+ make -s build/ftlc/https_bench
+ root="$PWD"
+ (cd ../uniai && go build -o "$tmp/go-client" "$root/tests/https_bench.go")
+ cd "$tmp"
+ python3 "$root/tests/https_bench.py"
+ exit 0
+fi
 if [ "${1:-}" = sdk ]; then
  make -s build/ftlc/bench
  build/ftlc/bench "$SSE_FILE" "$SSE_FILE.txt"

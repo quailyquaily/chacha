@@ -1,0 +1,1 @@
+{"id":"msg_1","model":"claude-sonnet-4-6","stop_reason":"tool_use","content":[{"type":"thinking","thinking":"plan","signature":"sig1"},{"type":"redacted_thinking","data":"opaque"},{"type":"text","text":"你好!"},{"type":"tool_use","id":"t1","name":"lookup","input":{"x":1}}],"usage":{"input_tokens":3,"output_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1}}

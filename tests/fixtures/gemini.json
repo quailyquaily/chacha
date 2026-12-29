@@ -1,0 +1,1 @@
+{"modelVersion":"gemini-3-flash","candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"plan"},{"text":"你好!"},{"functionCall":{"name":"lookup","args":{"x":1}},"thoughtSignature":"sig"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"cachedContentTokenCount":2,"candidatesTokenCount":3,"thoughtsTokenCount":2,"totalTokenCount":10}}

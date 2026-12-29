@@ -38,7 +38,8 @@ func TestChachaAzure(t *testing.T) {
 		t.Fatal(err)
 	}
 	max := 256
-	r, err := p.Chat(t.Context(), &chat.Request{Model: "ignored", Messages: []chat.Message{chat.User("hello")}, Options: chat.Options{MaxTokens: &max, OpenAI: jsonmap.JSONMap{"store": true}, Azure: jsonmap.JSONMap{"seed": 7}}})
+	r, err := p.Chat(t.Context(), &chat.Request{Model: "ignored", Messages: []chat.Message{chat.User("hello"),
+		chat.AssistantToolCalls(chat.ToolCall{ID: "old", Function: chat.ToolCallFunction{Name: "lookup", Arguments: "{}"}}), chat.ToolResult("old", "found")}, Options: chat.Options{MaxTokens: &max, OpenAI: jsonmap.JSONMap{"store": true}, Azure: jsonmap.JSONMap{"seed": 7}}})
 	if err != nil || r.Text != "OK" {
 		t.Fatalf("%v %v", r, err)
 	}

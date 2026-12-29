@@ -1,4 +1,4 @@
-#include "internal.h"
+#include "services.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <poll.h>
@@ -135,6 +135,17 @@ static int tls_error(call *c, int rc) {
     return -1;
 }
 
+int cc_tls_io(call *c,int fd,void *tls,void *buf,size_t len,bool write) {
+    while (!cc_check(c)) {
+        int rc=write ? mbedtls_ssl_write(tls,buf,len):mbedtls_ssl_read(tls,buf,len);
+        if (rc==MBEDTLS_ERR_SSL_WANT_READ || rc==MBEDTLS_ERR_SSL_WANT_WRITE) {
+            if (wait_io(c,fd,rc==MBEDTLS_ERR_SSL_WANT_READ ? POLLIN:POLLOUT)) return -1;
+        } else if (rc<=0) return cc_fail(c,CHACHA_NETWORK,"WebSocket connection closed");
+        else return rc;
+    }
+    return -1;
+}
+
 static int transfer(call *c, int fd, mbedtls_ssl_context *ssl, const char *wire, size_t len) {
     unsigned char buf[8192];
     enum { HANDSHAKE, WRITE, READ } stage = HANDSHAKE;
@@ -152,11 +163,16 @@ static int transfer(call *c, int fd, mbedtls_ssl_context *ssl, const char *wire,
         if (rc < 0) return tls_error(c, rc);
         if (stage == HANDSHAKE) {
             if (mbedtls_ssl_get_verify_result(ssl)) return cc_fail(c, CHACHA_TLS, "untrusted peer");
+            if (c->service && c->service->websocket) return svc_ws(c->service,fd,ssl);
             stage = WRITE;
         } else if (stage == WRITE) {
             if (!rc) return cc_fail(c, CHACHA_NETWORK, "zero write");
             wire += rc;
             len -= rc;
+            if (!len && c->service && c->service->multipart) {
+                if (svc_next(c->service,(char *)buf,sizeof(buf),&len)) return -1;
+                wire=(char *)buf;
+            }
             if (!len) stage = READ;
         } else {
             if (!rc) return cc_fail(c, CHACHA_PROTOCOL, "TLS closed without complete response");

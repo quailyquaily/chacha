@@ -130,12 +130,6 @@ memory:
 }
 
 int cc_response(call *c, yyjson_val *obj) {
-    if (c->count) {
-        yyjson_val *value=yyjson_obj_get(obj,"input_tokens");
-        if (!yyjson_is_uint(value) || yyjson_get_uint(value)>INT64_MAX) return cc_fail(c,CHACHA_PROTOCOL,"missing or invalid input_tokens");
-        *c->count=yyjson_get_uint(value);
-        return 0;
-    }
     chacha_choice *ch=cc_choice(c->result,0);
     if (!ch) return cc_fail(c,CHACHA_MEMORY,"choice allocation failed");
     if (!c->req->on_stream && !c->event_stream) return decode_response(c,ch,obj);

@@ -2,12 +2,17 @@
 
 [实施计划](docs/plan.md) · [M0 构建与 HTTPS 验证](docs/m0.md)
 
-[M3 Responses 和 Azure](docs/m3.md) · [M2 工具、推理与计费](docs/m2.md) · [M1 使用与验证](docs/m1.md) · [C 公共接口](include/chacha/chacha.h) · [示例](cmd/stream.c)
+[M5 订阅、工具、接口核对与 HTTPS 基准](docs/m5.md) · [订阅接口](include/chacha/subscription.h)
 
-目前支持 Linux x86-64 上的 OpenAI 兼容 Chat Completions、OpenAI Responses 和 Azure OpenAI。SDK 功能包含多选择、流式文本、函数工具、推理回放和费用估算。运行 `make` 生成静态程序，`make sdk` 生成包含依赖的静态库。以下验证只访问本地服务，无需 API 密钥。
+[M4 判断、向量、图片和音频](docs/m4.md) · [非 Chat 接口](include/chacha/services.h)
+
+[M3 协议支持表与配置](docs/m3.md) · [M2 工具、推理与计费](docs/m2.md) · [M1 使用与验证](docs/m1.md) · [C 公共接口](include/chacha/chacha.h) · [示例](cmd/stream.c)
+
+目前支持 Linux x86-64 上的 OpenAI 兼容 Chat Completions、OpenAI Responses、Azure OpenAI、Anthropic Messages、Gemini、Cloudflare Workers AI 和 Bedrock Claude。SDK 功能包含多选择、流式文本、函数工具、推理回放和费用估算。运行 `make` 生成静态程序，`make sdk` 生成包含依赖的静态库。以下验证只访问本地服务，无需 API 密钥。
 
 ```sh
 make
+make tools
 make test
 make integration
 ```
@@ -18,6 +23,14 @@ OpenAI 调用从环境变量读取 `OPENAI_API_KEY`，可通过 `OPENAI_BASE_URL
 build/ftlc/stream "$MODEL" "你好"
 build/ftlc/stream "$MODEL" "你好" --no-stream
 ```
+
+Anthropic 使用 `ANTHROPIC_API_KEY` 和可选的 `ANTHROPIC_BASE_URL`（含版本路径）。
+
+```sh
+CHACHA_PROVIDER=anthropic build/ftlc/stream "$MODEL" "你好"
+```
+
+Gemini、Cloudflare、Bedrock 的环境变量和 `stream --config FILE run [NAME]` 用法见 [M3 配置](docs/m3.md#配置和调用)。Cloudflare 需要 `--no-stream`。
 
 M0 探针保留在 `make full` 与 `make check`。运行 `./bench.sh sdk` 对照当前 SDK 和 Go 流解析。下方的离线基准只测旧 demo 的文本拼接。
 

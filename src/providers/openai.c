@@ -189,14 +189,14 @@ static int decode(call *c, yyjson_val *obj) {
     return 0;
 }
 
-static int parse(call *c, buffer *b) {
+int cc_parse(call *c, buffer *b) {
     if (!b->len) return cc_fail(c,CHACHA_PROTOCOL,"empty JSON response");
     yyjson_read_err err;
     yyjson_doc *doc=yyjson_read_opts(b->data,b->len,0,NULL,&err);
     if (!doc) return cc_fail(c,err.code==YYJSON_READ_ERROR_MEMORY_ALLOCATION ?
                              CHACHA_MEMORY : CHACHA_PROTOCOL,"invalid response JSON");
     chacha_result *r=c->result;
-    if (!c->req->options.discard_raw) {
+    if (!c->count && !c->req->options.discard_raw) {
         if (r->raw_count==c->raw_cap) {
             size_t cap=c->raw_cap ? c->raw_cap*2 : 8;
             char **p=realloc(r->raw,cap*sizeof(*p));
@@ -209,7 +209,17 @@ static int parse(call *c, buffer *b) {
         c->raw=r->raw[r->raw_count++];
     }
     yyjson_val *root=yyjson_doc_get_root(doc);
-    int rc=c->responses ? cc_response(c,root) : decode(c,root);
+    int rc=0;
+    if (c->count) {
+        yyjson_val *v=yyjson_obj_get(root,c->gemini ? "totalTokens":c->bedrock ? "inputTokens":"input_tokens");
+        if (!yyjson_is_uint(v) || yyjson_get_uint(v)>INT64_MAX)
+            rc=cc_fail(c,CHACHA_PROTOCOL,"missing or invalid input_tokens");
+        else *c->count=yyjson_get_uint(v);
+    } else if (c->anthropic) rc=cc_anthropic(c,root);
+    else if (c->gemini) rc=cc_gemini(c,root);
+    else if (c->cloudflare) rc=cc_cloudflare(c,root);
+    else if (c->responses) rc=cc_response(c,root);
+    else rc=decode(c,root);
     yyjson_doc_free(doc);
     return rc;
 memory:
@@ -224,23 +234,33 @@ static int sse_line(call *c) {
     if (n && memchr(line->data, 0, n)) return cc_fail(c, CHACHA_PROTOCOL, "NUL in SSE line");
     if (n && line->data[n-1] == '\r') --n;
     if (n) {
+        if (c->anthropic && n>=6 && !memcmp(line->data,"event:",6)) {
+            size_t start=6+(n>6 && line->data[6]==' ');
+            if (n-start>=sizeof(c->event_type)) return cc_fail(c,CHACHA_PROTOCOL,"event name too long");
+            memcpy(c->event_type,line->data+start,n-start);
+            c->event_type[n-start]=0;
+            return 0;
+        }
         if (n < 5 || memcmp(line->data, "data:", 5)) return 0;
         size_t start = 5 + (n > 5 && line->data[5] == ' ');
         if (ev->len && cc_append(c, ev, "\n", 1, 1024*1024)) return -1;
         return cc_append(c, ev, line->data+start, n-start, 1024*1024);
     }
-    if (!ev->len) return 0;
+    if (!ev->len) { c->event_type[0]=0; return 0; }
     size_t begin = 0;
     while (begin < ev->len && strchr(" \t\r\n", ev->data[begin])) ++begin;
     while (ev->len > begin && strchr(" \t\r\n", ev->data[ev->len-1])) --ev->len;
     if (ev->len - begin == 6 && !memcmp(ev->data+begin, "[DONE]", 6)) {
+        if (c->anthropic) return cc_fail(c,CHACHA_PROTOCOL,"missing message_stop");
         if (c->responses) return cc_fail(c,CHACHA_PROTOCOL,"missing response.completed");
-        c->done = true;
+        ev->len=0;
+        if (!c->gemini) c->done = true;
         return cc_finish(c);
     }
-    int rc = begin == ev->len ? 0 : parse(c, ev);
+    int rc = begin == ev->len ? 0 : cc_parse(c, ev);
+    c->event_type[0]=0;
     ev->len = 0;
-    if (!rc && c->responses && c->done) return cc_finish(c);
+    if (!rc && (c->responses || c->anthropic) && c->done) return cc_finish(c);
     return rc;
 }
 
@@ -251,6 +271,7 @@ int cc_body(call *c, const char *data, size_t n) {
         return cc_append(c, &c->json, data, room < n ? room : n, 4096);
     }
     if (!c->req->on_stream && !c->event_stream) return cc_append(c, &c->json, data, n, 16*1024*1024);
+    if (c->bedrock) return cc_bedrock_stream(c,data,n);
     while (n) {
         const char *nl = memchr(data, '\n', n);
         size_t count = nl ? (size_t)(nl-data) : n;
@@ -295,15 +316,27 @@ int cc_finish(call *c) {
         yyjson_doc *doc = yyjson_read(c->json.data, c->json.len, 0);
         yyjson_val *error = yyjson_obj_get(yyjson_doc_get_root(doc), "error");
         const char *msg = yyjson_get_str(yyjson_obj_get(error, "message"));
-        cc_fail(c, c->count && (status==405 || status==501) ? CHACHA_UNSUPPORTED : CHACHA_HTTP, msg ? msg : "HTTP request failed");
+        bool unsupported=c->count && (status==405 || status==501);
+        if (c->bedrock) {
+            msg=yyjson_get_str(yyjson_obj_get(yyjson_doc_get_root(doc),"message"));
+            if (c->count && status==400 && msg) {
+                char lower[512];
+                snprintf(lower,sizeof(lower),"%s",msg);
+                for (char *s=lower;*s;s++) *s=tolower((unsigned char)*s);
+                unsupported=strstr(lower,"count") && (strstr(lower,"not support") || strstr(lower,"unsupported"));
+            }
+        }
+        cc_fail(c,unsupported ? CHACHA_UNSUPPORTED:CHACHA_HTTP,msg ? msg:"HTTP request failed");
         yyjson_doc_free(doc);
         return -1;
     }
     chacha_result *r=c->result;
     if (c->models) return cc_models(c);
     if (!c->req->on_stream && !c->event_stream) {
-        if (parse(c,&c->json)) return -1;
+        if (cc_parse(c,&c->json)) return -1;
         if (c->count) return 1;
+    } else if (c->anthropic && !c->done) {
+        return cc_fail(c,CHACHA_PROTOCOL,"missing message_stop");
     } else if (c->responses && !c->done) {
         return cc_fail(c,CHACHA_PROTOCOL,"missing response.completed");
     } else if (!c->done) {
@@ -312,10 +345,11 @@ int cc_finish(call *c) {
         for (size_t i=0;i<r->choice_count;i++) if (!r->choices[i].finish_reason)
             return cc_fail(c,CHACHA_PROTOCOL,"unfinished choice");
     }
+    if (c->gemini) r->usage.completion_tokens+=c->thoughts;
     for (size_t i=0;i<r->choice_count;i++) {
         chacha_choice *ch=r->choices+i;
         if (!ch->text && !(ch->text=strdup(""))) return cc_fail(c,CHACHA_MEMORY,"text allocation failed");
-        if (!c->responses) normalize_json(ch);
+        if (!c->responses && !c->anthropic && !c->gemini && !c->cloudflare) normalize_json(ch);
         if ((ch->refusal && (!c->responses || ch->finish_reason)) || (ch->finish_reason && !strcmp(ch->finish_reason,"function_call"))) {
             if (!cc_save(&ch->finish_reason,ch->refusal ? "content_filter":"tool_calls",false))
                 return cc_fail(c,CHACHA_MEMORY,"finish allocation failed");

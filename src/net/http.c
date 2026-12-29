@@ -1,4 +1,4 @@
-#include "internal.h"
+#include "services.h"
 #include <strings.h>
 #include <errno.h>
 
@@ -8,7 +8,7 @@ static int protocol(call *c, const char *msg) {
 
 static int complete(call *c) {
     c->http.state = COMPLETE;
-    return cc_finish(c);
+    return c->service ? svc_finish(c->service):cc_finish(c);
 }
 
 static int header(call *c, char *line) {
@@ -49,6 +49,14 @@ static int header(call *c, char *line) {
     v += strspn(v, " \t");
     size_t len = strlen(v);
     while (len && (v[len-1] == ' ' || v[len-1] == '\t')) v[--len] = 0;
+    if (c->service) {
+        if (!strcasecmp(line,"Content-Type")) snprintf(c->service->mime,sizeof(c->service->mime),"%s",v);
+        if (!strcasecmp(line,"X-Api-Status-Code") && !strcmp(c->service->provider,"doubao_speech")) {
+            if (len!=8 || strspn(v,"0123456789")!=8 || c->service->out->task_status)
+                return protocol(c,"invalid audio task status");
+            c->service->out->task_status=atoi(v);
+        }
+    }
     if (c->responses && !c->count && !c->models && !strcasecmp(line,"Content-Type") &&
         !strncasecmp(v,"text/event-stream",17) && (!v[17] || v[17]==';' || v[17]==' '))
         c->event_stream=true;
@@ -76,7 +84,7 @@ int http_feed(call *c, const char *data, size_t n) {
             size_t count = h->state == UNTIL_CLOSE || n < h->left ? n : h->left;
             if (count > 64*1024*1024 - h->received) return protocol(c, "response too large");
             h->received += count;
-            int rc = cc_body(c, data, count);
+            int rc = c->service ? svc_feed(c->service,data,count):cc_body(c,data,count);
             if (rc) return rc;
             data += count;
             n -= count;

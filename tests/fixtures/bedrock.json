@@ -1,0 +1,1 @@
+{"content":[{"type":"text","text":"你好!"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"cache_read_input_tokens":2,"cache_write_input_tokens":1,"output_tokens":5}}

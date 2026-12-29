@@ -1,5 +1,4 @@
-#include "internal.h"
-#include "yyjson.h"
+#include "openai_internal.h"
 #include <ctype.h>
 #include <strings.h>
 
@@ -106,12 +105,31 @@ out:
     return NULL;
 }
 
+bool cc_image(doc *d,val *parts,const chacha_message *m,bool responses) {
+    val *item=yyjson_mut_arr_add_obj(d,parts);
+    if (!item || !yyjson_mut_obj_add_str(d,item,"type",responses ? "input_image":"image_url")) return false;
+    if (responses && !yyjson_mut_obj_add_str(d,item,"detail","auto")) return false;
+    val *target=responses ? item:yyjson_mut_obj_add_obj(d,item,"image_url");
+    const char *key=responses ? "image_url":"url";
+    if (!target) return false;
+    if (m->image_url) return yyjson_mut_obj_add_str(d,target,key,m->image_url);
+    const char *mime=m->image_mime_type ? m->image_mime_type:"image/png";
+    size_t n=strlen(mime)+strlen(m->image_base64)+16;
+    char *data=malloc(n);
+    if (!data) return false;
+    snprintf(data,n,"data:%s;base64,%s",mime,m->image_base64);
+    bool ok=yyjson_mut_obj_add_strcpy(d,target,key,data);
+    free(data);
+    return ok;
+}
+
 static bool message(call *c, doc *d, val *msgs, const chacha_message *m, bool cache, bool gemini) {
     bool assistant = m->role && EQ(m->role,"assistant");
     bool tool = m->role && EQ(m->role,"tool");
     if (!m->role || (!assistant && !tool && !EQ(m->role,"user") && !EQ(m->role,"system")))
         REJECT("invalid message role");
-    if (!m->content && !assistant) REJECT("missing text content");
+    bool image=m->image_url || m->image_base64;
+    if (!m->content && !assistant && !image) REJECT("missing text content");
     if (!assistant && (m->reasoning_content || m->encrypted_content || m->tool_call_count))
         REJECT("replay fields require assistant role");
     val *obj = yyjson_mut_arr_add_obj(d,msgs);
@@ -120,7 +138,16 @@ static bool message(call *c, doc *d, val *msgs, const chacha_message *m, bool ca
         if (!m->tool_call_id || !*m->tool_call_id) REJECT("missing tool_call_id");
         ADD(yyjson_mut_obj_add_str(d,obj,"tool_call_id",m->tool_call_id));
     }
-    if (m->cache_breakpoint) {
+    if (image) {
+        if (m->cache_breakpoint) REJECT("cache boundary requires separate text message");
+        val *parts=yyjson_mut_obj_add_arr(d,obj,"content");
+        ADD(parts);
+        if (m->content && *m->content) {
+            val *part=yyjson_mut_arr_add_obj(d,parts);
+            ADD(part && yyjson_mut_obj_add_str(d,part,"type","text") && yyjson_mut_obj_add_str(d,part,"text",m->content));
+        }
+        ADD(cc_image(d,parts,m,false));
+    } else if (m->cache_breakpoint) {
         if (!cache || !m->content || tool) REJECT("unsupported cache breakpoint");
         val *parts = yyjson_mut_obj_add_arr(d,obj,"content");
         val *part = yyjson_mut_arr_add_obj(d,parts);
@@ -209,6 +236,9 @@ static bool apply_raw(call *c, doc *d, val *root) {
             "response_format","safety_identifier","service_tier","store","stream_options","text","tool_choice",
             "tools","top_logprobs","truncation","user","verbosity",NULL};
         if (c->responses) {
+            static const char *const ignored[]={"temperature","max_tokens","max_output_tokens","access_programs",
+                "prompt_cache_options","prompt_cache_retention","reasoning_budget_tokens",NULL};
+            if (EQ(c->provider,"openai_codex") && in(key,ignored)) continue;
             if (!in(key,response_keys)) REJECT("unsupported Responses option");
             if (EQ(key,"access_programs")) {
                 if (!yyjson_mut_is_obj(v)) REJECT("access_programs must be an object");
@@ -286,16 +316,17 @@ out:
     return false;
 }
 
-static bool breakpoints(val *v, bool allowed, unsigned depth) {
+static bool breakpoints(val *v, bool allowed, bool strip, unsigned depth) {
     if (depth > 64) return false;
     size_t i,n;
     val *key,*item;
     yyjson_mut_arr_foreach(v,i,n,item)
-        if (!breakpoints(item,allowed,depth+1)) return false;
+        if (!breakpoints(item,allowed,strip,depth+1)) return false;
+    if (strip) yyjson_mut_obj_remove_key(v,"prompt_cache_breakpoint");
     yyjson_mut_obj_foreach(v,i,n,key,item) {
         if (yyjson_mut_equals_str(key,"prompt_cache_breakpoint") &&
             (!allowed || !EQ(field(item,"mode"),"explicit"))) return false;
-        if (!breakpoints(item,allowed,depth+1)) return false;
+        if (!breakpoints(item,allowed,strip,depth+1)) return false;
     }
     return true;
 }
@@ -305,10 +336,29 @@ static bool response_input(call *c, doc *d, val *root, bool cache, bool mini) {
     const chacha_options *o=&q->options;
     if (o->stop_count || o->presence_penalty || o->frequency_penalty)
         REJECT("Responses does not support stop or penalties");
+    bool codex=EQ(c->provider,"openai_codex");
+    bool subscription=codex && c->client->subscription;
+    if (subscription) {
+        const char *original=field(root,"instructions");
+        buffer instructions={0};
+        int failed=cc_append(c,&instructions,original,strlen(original),16*1024*1024);
+        for (size_t j=0;j<q->message_count && !failed;j++) {
+            const chacha_message *msg=q->messages+j;
+            if (!msg->role || !EQ(msg->role,"system") || !msg->content || !*msg->content) continue;
+            if (instructions.len) failed=cc_append(c,&instructions,"\n\n",2,16*1024*1024);
+            if (!failed) failed=cc_append(c,&instructions,msg->content,strlen(msg->content),16*1024*1024);
+        }
+        yyjson_mut_obj_remove_key(root,"instructions");
+        yyjson_mut_obj_remove_key(root,"store");
+        bool ok=!failed && yyjson_mut_obj_add_strcpy(d,root,"instructions",
+            instructions.len ? instructions.data:"You are a helpful assistant.");
+        free(instructions.data);
+        ADD(ok && yyjson_mut_obj_add_false(d,root,"store"));
+    }
     val *input=yyjson_mut_obj_get(root,"input");
     if (input) {
         if (q->message_count) REJECT("input conflicts with messages");
-        if ((!yyjson_mut_is_arr(input) && !yyjson_mut_is_str(input)) || !breakpoints(input,cache,0))
+        if ((!yyjson_mut_is_arr(input) && !yyjson_mut_is_str(input)) || !breakpoints(input,cache,codex,0))
             REJECT("invalid input or cache breakpoint");
     } else {
         input=yyjson_mut_obj_add_arr(d,root,"input");
@@ -316,11 +366,13 @@ static bool response_input(call *c, doc *d, val *root, bool cache, bool mini) {
         size_t generated=0;
         for (size_t i=0;i<q->message_count;i++) {
             const chacha_message *m=q->messages+i;
+            if (subscription && m->role && EQ(m->role,"system")) continue;
+            bool marked=!codex && m->cache_breakpoint;
             const char *role=m->role ? m->role : "";
             const char *text=m->content ? m->content : "";
             bool assistant=EQ(role,"assistant"), user=EQ(role,"user");
             if (!assistant && m->tool_call_count) REJECT("tool calls require assistant role");
-            if (m->cache_breakpoint && (!cache || EQ(role,"tool"))) REJECT("unsupported cache breakpoint");
+            if (marked && (!cache || EQ(role,"tool"))) REJECT("unsupported cache breakpoint");
             if (EQ(role,"tool")) {
                 if (!m->tool_call_id || !*m->tool_call_id) REJECT("missing tool_call_id");
                 val *item=yyjson_mut_arr_add_obj(d,input);
@@ -330,19 +382,26 @@ static bool response_input(call *c, doc *d, val *root, bool cache, bool mini) {
                 continue;
             }
             if (!user && !assistant && !EQ(role,"system")) REJECT("invalid message role");
-            if (text[strspn(text," \t\r\n")] || m->cache_breakpoint) {
+            bool image=m->image_url || m->image_base64;
+            if (m->image_base64 && (!m->image_mime_type || !*m->image_mime_type)) REJECT("image MIME type required");
+            if (image || text[strspn(text," \t\r\n")] || marked) {
                 val *item=yyjson_mut_arr_add_obj(d,input);
                 ADD(item && yyjson_mut_obj_add_str(d,item,"role",role));
-                if (user || m->cache_breakpoint) {
+                if (user || marked) {
                     val *parts=yyjson_mut_obj_add_arr(d,item,"content");
+                    if (image && !*text) {
+                        ADD(cc_image(d,parts,m,true));
+                        continue;
+                    }
                     val *part=yyjson_mut_arr_add_obj(d,parts);
                     ADD(part && yyjson_mut_obj_add_str(d,part,"type",assistant ? "output_text":"input_text"));
                     ADD(yyjson_mut_obj_add_str(d,part,"text",text));
                     if (assistant) ADD(yyjson_mut_obj_add_arr(d,part,"annotations"));
-                    if (m->cache_breakpoint) {
+                    if (marked) {
                         val *bp=yyjson_mut_obj_add_obj(d,part,"prompt_cache_breakpoint");
                         ADD(bp && yyjson_mut_obj_add_str(d,bp,"mode","explicit"));
                     }
+                    if (image) ADD(cc_image(d,parts,m,true));
                 } else ADD(yyjson_mut_obj_add_str(d,item,"content",text));
             }
             if (m->tool_call_count && !m->tool_calls) REJECT("missing tool calls");
@@ -387,6 +446,31 @@ static bool response_input(call *c, doc *d, val *root, bool cache, bool mini) {
         if (fmt) ADD(yyjson_mut_obj_add_val(d,text,"format",fmt));
         if (verbosity) ADD(yyjson_mut_obj_add_val(d,text,"verbosity",verbosity));
     }
+    if (codex && EQ(field(yyjson_mut_obj_get(yyjson_mut_obj_get(root,"text"),"format"),"type"),"json_object")) {
+        bool mentioned=yyjson_mut_is_str(input) && strstr(yyjson_mut_get_str(input),"JSON");
+        size_t i,n,j,k;
+        val *item,*part;
+        yyjson_mut_arr_foreach(input,i,n,item) {
+            if (strstr(field(item,"content"),"JSON")) mentioned=true;
+            val *content=yyjson_mut_obj_get(item,"content");
+            yyjson_mut_arr_foreach(content,j,k,part) if (strstr(field(part,"text"),"JSON")) mentioned=true;
+        }
+        if (!mentioned) {
+            if (yyjson_mut_is_str(input)) {
+                val *s=yyjson_mut_obj_remove_key(root,"input");
+                input=yyjson_mut_obj_add_arr(d,root,"input");
+                val *msg=yyjson_mut_arr_add_obj(d,input);
+                ADD(msg && yyjson_mut_obj_add_str(d,msg,"type","message") && yyjson_mut_obj_add_str(d,msg,"role","user"));
+                ADD(yyjson_mut_obj_add_val(d,msg,"content",s));
+            }
+            val *msg=yyjson_mut_obj(d);
+            ADD(msg && yyjson_mut_obj_add_str(d,msg,"type","message") && yyjson_mut_obj_add_str(d,msg,"role","user"));
+            val *content=yyjson_mut_obj_add_arr(d,msg,"content");
+            val *p=yyjson_mut_arr_add_obj(d,content);
+            ADD(p && yyjson_mut_obj_add_str(d,p,"type","input_text"));
+            ADD(yyjson_mut_obj_add_str(d,p,"text","Return the response as JSON.") && yyjson_mut_arr_prepend(input,msg));
+        }
+    }
     if (yyjson_mut_obj_get(root,"conversation") && yyjson_mut_obj_get(root,"previous_response_id"))
         REJECT("conversation conflicts with previous_response_id");
     if (q->tool_choice && yyjson_mut_obj_get(root,"tool_choice")) REJECT("duplicate tool_choice");
@@ -413,7 +497,7 @@ char *cc_payload(call *c, size_t *len) {
     for (size_t i=1; *m && m[i]; ++i)
         if (m[i]=='.' && isdigit((unsigned char)m[i-1]) && isdigit((unsigned char)m[i+1])) m[i]='-';
 #define F(id) family(m,id)
-    bool azure=EQ(c->provider,"azure");
+    bool azure=EQ(c->provider,"azure"), codex=EQ(c->provider,"openai_codex");
     bool gemini_history=!strncmp(m,"gemini-",7);
     if (azure) m="";
     bool kimi=F("kimi-k3"), fixed=kimi || F("kimi-k2-5") || F("kimi-k2-6");
@@ -434,7 +518,7 @@ char *cc_payload(call *c, size_t *len) {
     bool official=!azure && !c->responses && !strcasecmp(c->client->host,"api.openai.com");
     if (official && (cyber || (q->tool_count && (astra || terra || v62 || v63))))
         REJECT("model requires Responses API");
-    if (!azure && o->reasoning_budget) REJECT("use reasoning effort instead of budget");
+    if (!azure && !codex && o->reasoning_budget) REJECT("use reasoning effort instead of budget");
     val *root=yyjson_mut_obj(d);
     ADD(root);
     yyjson_mut_doc_set_root(d,root);
@@ -442,7 +526,7 @@ char *cc_payload(call *c, size_t *len) {
     if (!apply_raw(c,d,root)) goto out;
     if (c->responses) {
         if (!response_input(c,d,root,cache,mini)) goto out;
-        if (q->on_stream) ADD(yyjson_mut_obj_add_bool(d,root,"stream",true));
+        if (q->on_stream || (codex && c->client->subscription)) ADD(yyjson_mut_obj_add_bool(d,root,"stream",true));
         if ((mini || muse) && yyjson_mut_obj_get(root,"tool_choice") && !EQ(field(root,"tool_choice"),"auto"))
             REJECT("only auto tool choice supported");
     } else {
@@ -473,7 +557,7 @@ char *cc_payload(call *c, size_t *len) {
             ADD(fn && yyjson_mut_obj_add_str(d,fn,"name",choice));
         }
     }
-    if (o->max_tokens) {
+    if (!codex && o->max_tokens) {
         bool completion=!strncmp(m,"gpt",3) || !strncmp(m,"o1",2) || !strncmp(m,"o3",2) ||
             !strncmp(m,"o4",2) || kimi || muse || mini || (ark && o->max_tokens_include_reasoning);
         ADD(yyjson_mut_obj_add_int(d,root,c->responses ? "max_output_tokens" : completion?"max_completion_tokens":"max_tokens",*o->max_tokens));
@@ -521,7 +605,7 @@ char *cc_payload(call *c, size_t *len) {
     bool drop=v62 || v63 || (six && (astra || !none)) || (!strncmp(m,"gpt-5",5) &&
         (!(F("gpt-5-1") || F("gpt-5-2") || F("gpt-5-4")) || (requested && !none)));
     if (!drop && !fixed && !mini && !gem) {
-        if (o->temperature) ADD(yyjson_mut_obj_add_real(d,root,"temperature",*o->temperature));
+        if (!codex && o->temperature) ADD(yyjson_mut_obj_add_real(d,root,"temperature",*o->temperature));
         if (o->top_p) ADD(yyjson_mut_obj_add_real(d,root,"top_p",*o->top_p));
     }
     if (fixed) yyjson_mut_obj_remove_key(root,"n");
@@ -546,6 +630,11 @@ char *cc_payload(call *c, size_t *len) {
     size_t chars=0;
     for (const unsigned char *p=(const unsigned char *)key; *p; ++p) if ((*p&192)!=128) ++chars;
     if (chars>64) REJECT("prompt cache key exceeds 64 characters");
+    if (codex && *key) {
+        for (const unsigned char *p=(const unsigned char *)key;*p;p++)
+            if (*p<32 || *p==127) REJECT("invalid cache session header");
+        snprintf(c->cache_session,sizeof(c->cache_session),"%s",key);
+    }
     val *pc=yyjson_mut_obj_get(root,"prompt_cache_options");
     if (pc) {
         if (ark || F("gpt-5-4") || F("gpt-5-5") || !yyjson_mut_is_obj(pc)) REJECT("invalid prompt_cache_options");
@@ -568,6 +657,10 @@ char *cc_payload(call *c, size_t *len) {
     if (cache && yyjson_mut_obj_remove_key(root,"prompt_cache_retention") && !pc) {
         pc=yyjson_mut_obj_add_obj(d,root,"prompt_cache_options");
         ADD(pc && yyjson_mut_obj_add_str(d,pc,"ttl","30m"));
+    }
+    if (codex) {
+        yyjson_mut_obj_remove_key(root,"prompt_cache_options");
+        yyjson_mut_obj_remove_key(root,"prompt_cache_retention");
     }
     const char *tier=field(root,"service_tier");
     c->unpriced=ark && *tier && strcasecmp(tier,"auto") && strcasecmp(tier,"default");

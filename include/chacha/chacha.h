@@ -23,6 +23,8 @@ typedef struct {
     const char *base_url, *api_key, *provider, *ca_file;
     int timeout_ms;
     const char *azure_deployment, *azure_api_version;
+    const char *model, *cloudflare_account_id;
+    const char *aws_region, *aws_access_key_id, *aws_secret_access_key, *aws_session_token;
 } chacha_config;
 
 typedef struct {
@@ -33,6 +35,7 @@ typedef struct {
 typedef struct {
     const char *name, *description, *parameters_json;
     const bool *strict;
+    const char *cache_ttl;
 } chacha_tool;
 
 typedef struct {
@@ -41,6 +44,9 @@ typedef struct {
     const chacha_tool_call *tool_calls;
     size_t tool_call_count;
     bool cache_breakpoint;
+    const char *cache_ttl; // Anthropic/Bedrock: 5m or 1h.
+    const char *image_base64, *image_mime_type, *image_url;
+    const char *anthropic_content_json; // Assistant replay array, replaces text and calls.
 } chacha_message;
 
 typedef struct {
@@ -67,6 +73,7 @@ typedef struct {
     char *finish_reason;
     chacha_usage usage;
     char *model, *id;
+    char *anthropic_content_json; // Owned replay blocks including thinking signatures.
     chacha_choice *choices;
     size_t choice_count;
     char **raw;
@@ -118,6 +125,10 @@ typedef struct {
 // Both constructors return NULL on failure. Error storage is optional.
 chacha_client *chacha_client_new(const chacha_config *config, chacha_error *error);
 void chacha_client_free(chacha_client *client);
+// Borrowed non-secret fields, valid until client destruction.
+typedef struct { const char *provider, *model, *base_url; } chacha_config_view;
+chacha_config_view chacha_get_config(const chacha_client *client);
+chacha_client *chacha_client_from_env(const char *provider, chacha_error *error);
 // Request data is borrowed for the call. A successful result outlives the client.
 chacha_result *chacha_chat(const chacha_client *client, const chacha_request *request,
                            chacha_error *error);
