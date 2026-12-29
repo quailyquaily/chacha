@@ -1,0 +1,15 @@
+: keepalive
+
+data: {"id":"demo","choices":[{"index":0,"delta":{"role":"assistant"}}]}
+
+data: {"id":"demo","choices":[{"index":0,"delta":{"content":"你"}}]}
+
+data: {"id":"demo","choices":[{"index":0,
+data: "delta":{"content":"好!"}}]}
+
+data: {"id":"demo","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"demo","choices":[],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}
+
+data: [DONE]
+

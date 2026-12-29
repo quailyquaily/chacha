@@ -1,0 +1,12 @@
+data: {"id":"a","model":"gpt-6.2-sol","choices":[{"index":1,"delta":{"content":"B","reasoning_content":"other"}},{"index":0,"delta":{"reasoning_content":"think","encrypted_content":"old","content":"A"}}]}
+
+data: {"id":"a","choices":[{"index":0,"delta":{"tool_calls":[{"index":-1,"type":"function","id":"abc","function":{"name":"get_","arguments":"{\"x\":"}}]}}]}
+
+data: {"id":"a","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"get_time","arguments":"1"}}],"encrypted_content":"new"}}]}
+
+data: {"id":"a","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"get_time","arguments":"}"}}]},"finish_reason":"tool_calls"},{"index":1,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"a","choices":[],"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110,"cached_tokens":80,"prompt_tokens_details":{"cached_tokens":20,"cache_write_tokens":10}}}
+
+data: [DONE]
+
